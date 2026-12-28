@@ -1,0 +1,69 @@
+namespace bloodmedia
+
+test "screen records reject wrong dimensions, damaged content and invalid IDs" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        let s = Screen { dim:-1i32,x:-8i32,y:34i32,z:5i32 }
+        let b = [0u8;52]
+        assert !store_screen(s,0u64,0u64,"M7lc1UVf-VE")
+        assert !store_screen(s,1u64,2u64,"invalid")
+        assert store_screen(s,1u64,2u64,"M7lc1UVf-VE")
+        assert read_screen(s,mut b)
+        assert std.bytes.eq(b[33u64..44u64],"M7lc1UVf-VE")
+        s.dim = 0i32
+        assert marrow.Save.save_blob(key(s),b)
+        assert !read_screen(s,mut b)
+        s.dim = -1i32
+        b[35] = 65u8
+        assert marrow.Save.save_blob(key(s),b)
+        assert !read_screen(s,mut b)
+    }
+}
+test "command binds a visible screen, enforces ownership and clears on break" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let s = Screen { dim:0i32,x:4i32,y:61i32,z:7i32 }
+    let pos = marrow.Vec3d { x:4.5f64,y:60.0f64,z:4.5f64 }
+    let eid = marrow.sim_add_player(sim,1u32,0i32,pos)
+    let _ = marrow.sim_add_player(sim,2u32,0i32,pos)
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    marrow.sim_set_player_vitals(sim,2u32,.Some(v))
+    marrow.sim_set_player_perm_level(sim,2u32,0u8)
+    marrow.sim_set_player_eye_height(sim,1u32,.Some(1.62f32))
+    marrow.sim_set_entity_attr_base(sim,eid,content.id_hash("minecraft","block_interaction_range"),4.5f64)
+    marrow.sim_register_block_state(sim,71u32,"bloodmedia:display",true,0u32,1.5f32,[0.0f32,0.0f32,0.0f32,1.0f32,1.0f32,1.0f32])
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    let ev = provide { marrow.SimHost(sim) } { marrow.Core.event_context() }
+    ev.player_id = 1u32
+    marrow.sim_set_event_context(sim,ev)
+    marrow.sim_set_command_text(sim,"/bloodmedia youtube https://youtu.be/M7lc1UVf-VE?t=2")
+    provide { marrow.SimHost(sim) } {
+        assert !assign(1u32,s,"M7lc1UVf-VE")
+        marrow.WorldWrite.set_block(0i32,s.x,s.y,s.z,71u32)
+        assert usable(1u32,s)
+        assert marrow.WorldRead.entity_attr_value(marrow.player_entity(1u32),content.id_hash("minecraft","block_interaction_range")).is_some()
+        assert aimed(1u32).is_some()
+        assert on_command_exec()
+        let buf = [0u8;52]
+        assert read_screen(s,mut buf) && buf[32] == 1u8
+        assert std.bytes.eq(buf[33u64..44u64],"M7lc1UVf-VE")
+        assert !assign(2u32,s,"")
+        marrow.WorldWrite.set_block(0i32,s.x,s.y,6i32,71u32)
+        let .Some(near) = aimed(1u32) else { assert false; return }
+        assert near.z == 6i32
+    }
+    marrow.sim_set_player_perm_level(sim,2u32,2u8)
+    marrow.sim_set_player_may_interact(sim,1u32,s.dim,s.x,s.y,s.z,false)
+    provide { marrow.SimHost(sim) } {
+        assert !assign(1u32,s,"")
+        assert assign(2u32,s,"AAAAAAAAAAA")
+        let removed = marrow.BlockBreakCommittedEvent { dim:s.dim,x:s.x,y:s.y,z:s.z,player_id:2u32,state_id:71u32,block_hash:content.id_hash("bloodmedia","display"),held_item_hash:0u64,held_meta_id:0u32,flags:0u32 }
+        let _ = on_block_break_committed(removed)
+        let buf = [0u8;52]
+        assert read_screen(s,mut buf) && buf[32] == 0u8
+    }
+}

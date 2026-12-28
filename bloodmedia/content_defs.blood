@@ -1,0 +1,28 @@
+namespace bloodmedia
+
+pub fn register_content(mut builder: content.ContentPackBuilder) {
+    let ns = "bloodmedia"
+    content.ContentPackBuilder.add_creative_tab(mut builder,ns,"main","itemGroup.bloodmedia.main",content.CreativeTabDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,title_off:0u32,title_len:0u32,
+        icon_item_id:content.CREATIVE_TAB_ICON_NONE,sort_order:0u16,flags:0u16
+    })
+    content.ContentPackBuilder.add_block(mut builder,ns,"display",content.BlockDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,hardness:1.5f32,blast_res:4.0f32,
+        light_level:4u8,min_tool_tier:0u8,tool_kind_mask:content.TOOL_PICKAXE,
+        render_layer:content.RENDER_SOLID,flags:content.BLK_DROPS_SELF,
+        state_bits:0u16,model_id:0u32,loot_table_id:0u32,map_color:0u32
+    })
+    let extra = content.block_extras_default()
+    extra.push_reaction = content.PUSH_IMMOVEABLE
+    let _ = content.ContentPackBuilder.set_block_extras(mut builder,ns,"display",extra)
+    let _ = content.ContentPackBuilder.set_block_sound(mut builder,ns,"display",.Metal)
+    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"display",content.ItemDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,max_stack:64u16,durability:0u32,
+        rarity:content.RARITY_COMMON,category:content.ITEM_BLOCK_ITEM,attack_dmg:0.0f32,
+        attack_speed:0.0f32,mining_speed:0.0f32,harvest_tier:0u8,enchantability:0u16,
+        armor_slot:content.ARMOR_NONE,armor_pts:0.0f32,toughness:0.0f32,
+        knockback_res:0.0f32,energy_cap:0u64,nutrition:0u16,saturation:0.0f32,
+        flags:0u32,block_id:0u32,model_id:0u32,tab_id:content.CREATIVE_TAB_UNASSIGNED
+    },ns,"main")
+    let _ = content.ContentPackBuilder.set_creative_tab_icon(mut builder,ns,"main",ns,"display")
+}

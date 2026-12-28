@@ -1,0 +1,123 @@
+namespace bloodmedia
+
+@derive(Copy)
+priv struct Screen {
+    dim: i32
+    x: i32
+    y: i32
+    z: i32
+}
+priv fn location(s: Screen) -> [u8;16] {
+    let b = [0u8;16]
+    wire.put_i32_le(mut b,0u64,s.dim)
+    wire.put_i32_le(mut b,4u64,s.x)
+    wire.put_i32_le(mut b,8u64,s.y)
+    wire.put_i32_le(mut b,12u64,s.z)
+    b
+}
+priv fn key(s: Screen) -> u64 { std.hash.xxh64(location(s),0x424D01u64) }
+priv fn read_screen(s: Screen,mut buf: [u8]) -> bool needs { marrow.Save } {
+    if buf.len() != 52u64 { return false }
+    let n = marrow.Save.load_blob(key(s),mut buf)
+    if n == -1i64 {
+        for i in 0u64..52u64 { buf[i] = 0u8 }
+        return true
+    }
+    if n != 52i64 || !std.bytes.eq(location(s),buf[0u64..16u64]) { return false }
+    if wire.get_u64_le(buf,44u64) != std.hash.xxh64(buf[0u64..44u64],0u64) { return false }
+    buf[32] == 0u8 || (buf[32] == 1u8 && valid_id(buf[33u64..44u64]))
+}
+priv fn store_screen(s: Screen,hi: u64,lo: u64,id: str) -> bool needs { marrow.Save } {
+    let raw: [u8] = id
+    let b = [0u8;52]
+    let pos = location(s)
+    for i in 0u64..16u64 { b[i] = pos[i] }
+    if raw.len() != 0u64 {
+        if !valid_id(raw) || (hi == 0u64 && lo == 0u64) { return false }
+        wire.put_u64_le(mut b,16u64,hi)
+        wire.put_u64_le(mut b,24u64,lo)
+        b[32] = 1u8
+        for i in 0u64..11u64 { b[33u64+i] = raw[i] }
+    }
+    let check = std.hash.xxh64(b[0u64..44u64],0u64)
+    wire.put_u64_le(mut b,44u64,check)
+    marrow.Save.save_blob(key(s),b)
+}
+priv fn usable(player: u32,s: Screen) -> bool needs { marrow.WorldRead } {
+    if player == 0u32 || marrow.WorldRead.player_dim(player) != s.dim || !marrow.WorldRead.is_loaded(s.dim,s.x >> 4i32,s.z >> 4i32) { return false }
+    let .Some(state) = marrow.WorldRead.block_state_id("bloodmedia:display") else { return false }
+    if state == 0u32 || state == marrow.BLOCK_UNLOADED || marrow.WorldRead.get_block(s.dim,s.x,s.y,s.z) != state { return false }
+    let .Some(v) = marrow.WorldRead.player_vitals(player) else { return false }
+    if !(v.health > 0.0f32) || v.game_mode == marrow.GAME_MODE_SPECTATOR || (v.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 { return false }
+    marrow.WorldRead.player_may_interact(player,s.dim,s.x,s.y,s.z)
+}
+priv fn aimed(player: u32) -> Option<Screen> needs { marrow.WorldRead } {
+    if player == 0u32 { return .None }
+    let dim = marrow.WorldRead.player_dim(player)
+    let .Some((eye,yaw,pitch)) = marrow.WorldRead.player_pose(player) else { return .None }
+    let .Some(h) = marrow.WorldRead.player_eye_height(player) else { return .None }
+    let .Some(reach) = marrow.WorldRead.entity_attr_value(marrow.player_entity(player),content.id_hash("minecraft","block_interaction_range")) else { return .None }
+    if !(reach > 0.0f64 && reach <= 64.0f64 && h > 0.0f32 && h <= 32.0f32 && std.f32.is_finite(yaw) && std.f32.abs(pitch) <= 90.0f32) { return .None }
+    eye.y += h.to_f64()
+    let a = -yaw.to_f64()*0.017453292519943295f64
+    let b = pitch.to_f64()*0.017453292519943295f64
+    let dir = marrow.Vec3d { x:std.f64.sin(a)*std.f64.cos(b),y:-std.f64.sin(b),z:std.f64.cos(a)*std.f64.cos(b) }
+    let .Some(hit) = marrow.WorldRead.raycast(dim,eye,dir,reach.to_f32()) else { return .None }
+    let s = Screen { dim:dim,x:hit.x,y:hit.y,z:hit.z }
+    if !usable(player,s) { return .None }
+    .Some(s)
+}
+priv fn assign(player: u32,s: Screen,id: str) -> bool needs { marrow.WorldRead, marrow.Save } {
+    if !usable(player,s) { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(player) else { return false }
+    let buf = [0u8;52]
+    if !read_screen(s,mut buf) { return false }
+    if buf[32] == 1u8 && (wire.get_u64_le(buf,16u64) != hi || wire.get_u64_le(buf,24u64) != lo) && marrow.WorldRead.player_perm_level(player) < 2u8 { return false }
+    store_screen(s,hi,lo,id)
+}
+priv fn notify(player: u32,text: str) needs { marrow.WorldWrite } {
+    let _ = marrow.WorldWrite.send_player_message(player,marrow.MSG_KIND_SYSTEM,text)
+}
+pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev = marrow.current_command_event()
+    let line = ev.text.trim()
+    let b: [u8] = line
+    let start = if line.starts_with("/") { 1u64 } else { 0u64 }
+    let prefix: [u8] = "bloodmedia youtube "
+    let end = start+prefix.len()
+    let clear = std.bytes.eq(b[start..b.len()],"bloodmedia clear")
+    if !clear && (b.len() <= end || !std.bytes.eq(b[start..end],prefix)) { return false }
+    marrow.Core.cancel_event()
+    let player = ev.sender_id
+    let .Some(s) = aimed(player) else { notify(player,"Look at a nearby BloodMedia display you can edit."); return true }
+    let id: str = ""
+    if !clear {
+        let input = std.text.from_utf8_slice(b[end..b.len()]) catch { _ => return true }
+        let .Some(video) = youtube_id(input.trim()) else { notify(player,"Enter a YouTube video ID or HTTPS video link."); return true }
+        id = video
+    }
+    if !assign(player,s,id) { notify(player,"Cannot update this display. Only its editor or an operator may change it."); return true }
+    if clear { notify(player,"Display cleared.") }
+    else { notify(player,"YouTube ID saved: ${id}. In-game playback is not available yet.") }
+    true
+}
+pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev = marrow.Core.event_context()
+    if ev.block_hash != content.id_hash("bloodmedia","display") || ev.hand != 0u8 { return false }
+    let s = Screen { dim:ev.dim,x:ev.x,y:ev.y,z:ev.z }
+    if !usable(ev.player_id,s) { return false }
+    let buf = [0u8;52]
+    if !read_screen(s,mut buf) { return false }
+    if buf[32] == 1u8 {
+        let .Some(id) = as_id(buf[33u64..44u64]) else { return false }
+        notify(ev.player_id,"YouTube ID: ${id}. Use /bloodmedia clear to remove it.")
+    } else { notify(ev.player_id,"Aim here and type /bloodmedia youtube <link or ID>") }
+    true
+}
+pub fn on_block_break_committed(ev: marrow.BlockBreakCommittedEvent) -> bool needs { marrow.Save } {
+    if ev.block_hash != content.id_hash("bloodmedia","display") { return false }
+    let s = Screen { dim:ev.dim,x:ev.x,y:ev.y,z:ev.z }
+    let buf = [0u8;52]
+    if read_screen(s,mut buf) && buf[32] == 1u8 { let _ = store_screen(s,0u64,0u64,"") }
+    false
+}

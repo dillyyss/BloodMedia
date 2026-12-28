@@ -1,0 +1,31 @@
+# YouTube playback on Marrow
+
+## Verified surface
+
+Inspected the [0.3.22 release SDK](https://github.com/MarrowMC/marrow/releases/tag/v0.3.22), especially packages/sdk/services_v2.blood, packages/agent/video and packages/core/image.
+
+- Gpu.texture_upload_rgba8, texture_write_rgba8, mesh_upload_v32 and mesh_draw_instanced support rendering supplied pixels on geometry. Ui.draw_mesh can render meshes in menus.
+- Audio.stream_open, stream_write and stream_place accept PCM for positional audio. They do not supply a YouTube source.
+- Files.read works inside the mod config directory with a 1 MiB per-file limit. Net provides mod peer messaging. Neither supplies a web player.
+- The video package handles recording and Marrow MVID streams. Its FFmpeg helpers construct command arguments. They do not provide an embedded web runtime.
+- Ui.confirm_open_url opens a vanilla external link prompt while a Marrow screen is active. I found no service to instantiate or interact with a YouTube iframe in Minecraft.
+
+## Draft feature request for MarrowMC/marrow
+
+**Expose an opt-in, host-managed YouTube embed surface for client mods**
+
+Reproduction: create an in-world block with a validated YouTube video ID. The SDK can render a texture and show an external link prompt. There is no documented way to bind an interactive official embedded player to that surface.
+
+Requested behavior:
+
+1. A local viewer explicitly requests a player for a validated video ID. Require host consent before any web connection. Never let an incoming server packet alone start a web session.
+2. Provide a restricted, isolated, host-managed browser surface with a compliant app identity and HTTP Referer. Start with a fixed YouTube embed provider. No arbitrary JavaScript bridge, browser profile access, raw media extraction or remote URLs from the server.
+3. Keep the official player intact including controls, branding, ads, captions and audio. Offer a focused interactive view with at least a 200 by 200 pixel viewport and preferably 480 by 270 or larger. Review whether perspective projection, distance, visibility and occlusion can meet YouTube requirements before enabling in-world presentation.
+4. Provide input focus and release, resize, visibility, playback errors, external navigation confirmation, and deterministic surface teardown on unload or disconnect. Bound concurrent player count and memory. Return an explicit unsupported result where no compatible browser exists.
+5. Verify an embeddable video, disabled embedding, missing client identity, denied consent, a world switch and multiple nearby screens. Keep audio and video together inside the official player.
+
+References: [YouTube embedded player requirements](https://developers.google.com/youtube/terms/required-minimum-functionality) and [IFrame API](https://developers.google.com/youtube/iframe_api_reference).
+
+## Remaining mod work
+
+Client display discovery, server-to-client assignment synchronization, local viewer consent, interactive controls and lifecycle handling are still needed. The SDK request is a draft and has not been submitted.

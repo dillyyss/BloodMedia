@@ -1,0 +1,6 @@
+Package {
+    name: "bloodmedia"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [Dep { name: "content", caps: [] }, Dep { name: "wire", caps: [] }, Dep { name: "marrow", caps: [] }]
+}

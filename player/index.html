@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>BloodMedia · Player test</title>
+<style>
+body{margin:0;background:#101419;color:#f4f7fa;font:16px system-ui}
+main{width:min(94%,960px);margin:5vh auto}
+h1{font-size:20px;letter-spacing:.03em;border-left:4px solid #46dbe0;padding-left:12px}
+form{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0}
+input,button{font:inherit;padding:12px;border:1px solid #516171;border-radius:6px}
+input{flex:1;background:#1d2630;color:inherit;min-width:140px}
+button{background:#62dce5;color:#102333;cursor:pointer;font-weight:bold}
+iframe{border:0;width:100%;aspect-ratio:16/9;min-height:200px;background:#000}
+p{color:#bfcedb;line-height:1.55}
+</style>
+<main>
+<h1>BloodMedia · YouTube player test</h1>
+<p>Load a video to connect to YouTube. Use the player controls to start playback.</p>
+<form><input aria-label="YouTube video ID" placeholder="11-character video ID" pattern="[a-zA-Z0-9_\-]{11}" required maxlength="11"><button>Load player</button><button type="button" id="stop">Unload</button></form>
+<div id="surface"></div><p role="status"></p>
+</main>
+<script type="module" src="./player.mjs"></script>
+</html>

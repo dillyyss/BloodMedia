@@ -1,0 +1,65 @@
+namespace bloodmedia
+
+// Persist only the opaque ASCII ID. Never forward a user-supplied URL to a browser.
+priv fn valid_id(b: [u8]) -> bool {
+    if b.len() != 11u64 { return false }
+    for i in 0u64..11u64 {
+        let c = b[i]
+        if !(c >= 65u8 && c <= 90u8 || c >= 97u8 && c <= 122u8 || c >= 48u8 && c <= 57u8 || c == 95u8 || c == 45u8) { return false }
+    }
+    true
+}
+priv fn as_id(b: [u8]) -> Option<str> {
+    if !valid_id(b) { return .None }
+    let id = std.text.from_utf8_slice(b) catch { _ => return .None }
+    .Some(id)
+}
+pub fn youtube_id(input: str) -> Option<str> {
+    let b: [u8] = input
+    if b.len() == 11u64 { return as_id(b) }
+    if b.len() > 1024u64 || !input.starts_with("https://") { return .None }
+    let end = b.len()
+    for i in 8u64..b.len() {
+        if b[i] <= 32u8 || b[i] >= 127u8 || b[i] == 92u8 { return .None }
+        if b[i] == 35u8 && end == b.len() { end = i }
+    }
+    let slash = 8u64
+    while slash < end && b[slash] != 47u8 { slash += 1u64 }
+    if slash == end { return .None }
+    let host = b[8u64..slash]
+    let start = slash+1u64
+    let q = start
+    while q < end && b[q] != 63u8 { q += 1u64 }
+    let path = b[start..q]
+    if std.bytes.eq(host,"youtu.be") { return as_id(path) }
+    let main = std.bytes.eq(host,"youtube.com") || std.bytes.eq(host,"www.youtube.com") || std.bytes.eq(host,"m.youtube.com") || std.bytes.eq(host,"music.youtube.com")
+    if !main && !std.bytes.eq(host,"www.youtube-nocookie.com") { return .None }
+    if path.len() == 17u64 && std.bytes.eq(path[0u64..6u64],"embed/") { return as_id(path[6u64..17u64]) }
+    if !main { return .None }
+    if path.len() == 18u64 && std.bytes.eq(path[0u64..7u64],"shorts/") { return as_id(path[7u64..18u64]) }
+    if path.len() == 16u64 && std.bytes.eq(path[0u64..5u64],"live/") { return as_id(path[5u64..16u64]) }
+    if !std.bytes.eq(path,"watch") { return .None }
+    let found = 0u64
+    while q < end {
+        let a = q+1u64
+        q = a
+        while q < end && b[q] != 38u8 { q += 1u64 }
+        if q-a >= 2u64 && b[a] == 118u8 && b[a+1u64] == 61u8 {
+            if found != 0u64 || q-a != 13u64 { return .None }
+            found = a+2u64
+        }
+    }
+    if found == 0u64 { return .None }
+    as_id(b[found..found+11u64])
+}
+test "YouTube links normalize to a single video ID" {
+    let inputs = ["M7lc1UVf-VE","https://www.youtube.com/watch?list=X&v=M7lc1UVf-VE&t=30","https://youtu.be/M7lc1UVf-VE?si=ignored","https://m.youtube.com/shorts/M7lc1UVf-VE","https://youtube.com/live/M7lc1UVf-VE#x","https://www.youtube-nocookie.com/embed/M7lc1UVf-VE"]
+    for i in 0u64..inputs.len() {
+        let .Some(id) = youtube_id(inputs[i]) else { assert false; return }
+        assert id == "M7lc1UVf-VE"
+    }
+}
+test "reject lookalikes, duplicate video IDs and non-video URLs" {
+    let bad = ["","https://youtube.com.test/watch?v=M7lc1UVf-VE","https://youtube.com@localhost/watch?v=M7lc1UVf-VE","https://youtube.com/watch?v=M7lc1UVf-VE&v=AAAAAAAAAAA","https://youtu.be/M7lc1UVf-VE/x","https://youtube.com/watch?list=AAAAAAAAAAA","file:///tmp","1234567890/","https://youtu.be/ab"]
+    for i in 0u64..bad.len() { assert youtube_id(bad[i]).is_none() }
+}
