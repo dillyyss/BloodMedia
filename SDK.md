@@ -35,3 +35,9 @@ Client display discovery, server-to-client assignment synchronization, local vie
 An ordinary release compilation probe with Marrow 0.3.22 and Blood 0.0.25, without the optional strict sandbox, rejected each of std.sys.Process, std.sys.Net, std.sys.Fs and std.sys.TlsRoots as requirements of on_client_tick. The compiler reports that Marrow does not provide them to mod hooks. Native compilation alone does not grant those services.
 
 The working prototype uses Net.send_player for an ID, Files.read for viewer-local frames, Audio.stream_write for PCM, Gpu.texture_write_rgba8 for frame updates and Ui.draw_mesh for presentation. This addresses presentation independently of the unresolved live YouTube source. It neither embeds a browser nor resolves video streams. The demo does not depend on any external media. Live in-game playback has not been verified.
+
+## Pure Blood decoding in 0.0.3
+
+[Marrow #2268](https://github.com/MarrowMC/marrow/issues/2268) declined bundled native libraries. BloodMedia implements a limited [ITU T.81](https://www.w3.org/Graphics/JPEG/itu-t81.pdf) decoder directly in Blood. The client uses `has_jobs`, `Core.job_submit`, `Core.job_poll` and `Core.job_take` to decode a bounded number of JPEG frames without native dependencies. The exporter uses FFmpeg only during local preparation.
+
+[Marrow #2267](https://github.com/MarrowMC/marrow/issues/2267) remains open for outbound networking. Even with HTTPS, YouTube playback would require a permitted source and compatible container, video and audio handling. This JPEG decoder cannot consume a YouTube watch page or decode H.264, VP9, AV1, AAC or Opus.

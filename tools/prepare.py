@@ -25,12 +25,13 @@ def prepare(source, video_id, root, ffmpeg):
         path = pathlib.Path(tmp)
         out = path / "clip"
         out.mkdir()
-        video, audio = path / "v.raw", path / "a.raw"
+        audio = path / "a.raw"
         subprocess.run(cmd + ["-map", "0:v:0", "-t", "60.05", "-vf",
             "fps=20,scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2:black",
-            "-pix_fmt", "rgba", "-f", "rawvideo", str(video)], check=True)
-        count, tail = divmod(video.stat().st_size, FRAME)
-        if tail or not 1 <= count <= 1200:
+            "-pix_fmt", "yuvj444p", "-c:v", "mjpeg", "-q:v", "4", "-start_number", "0",
+            str(path / "%d.jpg")], check=True)
+        count = len(list(path.glob("*.jpg")))
+        if not 1 <= count <= 1200:
             raise ValueError("Use a clip between 0.05 and 60 seconds")
         probe = subprocess.run(cmd[:2] + ["-hide_banner", "-protocol_whitelist",
             "file", "-i", str(source.resolve())], capture_output=True)
@@ -39,10 +40,13 @@ def prepare(source, video_id, root, ffmpeg):
                 "48000", "-f", "s16le", str(audio)], check=True)
         else:
             audio.touch()
-        with video.open("rb") as frames, audio.open("rb") as pcm:
+        with audio.open("rb") as pcm:
             for i in range(count):
-                data = struct.pack("<4sII", b"BMF1", i, count)
-                data += frames.read(FRAME) + pcm.read(AUDIO).ljust(AUDIO, b"\0")
+                jpeg = (path / f"{i}.jpg").read_bytes()
+                if len(jpeg) > FRAME:
+                    raise ValueError("Encoded frame exceeds the Blood decoder limit")
+                data = struct.pack("<4sII", b"BMF2", i, count)
+                data += pcm.read(AUDIO).ljust(AUDIO, b"\0") + jpeg
                 (out / f"{i}.bmf").write_bytes(data)
         out.rename(target)
     print(f"Prepared {count} frames in {target}")

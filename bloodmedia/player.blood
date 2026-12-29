@@ -14,12 +14,16 @@ priv struct Player {
     uploaded: u32
     next: u32
     total: u32
+    submitted: u32
+    jobs: [u64;4]
+    waiting: u32
     frames: Vec<u8>
 }
 priv fn idle() -> Player {
-    Player { id:"",epoch:0u64,stream:0u32,quad:0u32,tex:0u32,uploaded:0u32,next:0u32,total:0u32,frames:Vec.new<u8>() }
+    Player { id:"",epoch:0u64,stream:0u32,quad:0u32,tex:0u32,uploaded:0u32,next:0u32,total:0u32,submitted:0u32,jobs:[0u64;4],waiting:0u32,frames:Vec.new<u8>() }
 }
-priv fn stop(mut p: Player) needs { marrow.Audio, marrow.Gpu } {
+priv fn stop(mut p: Player) needs { marrow.Core, marrow.Audio, marrow.Gpu } {
+    for i in 0u64..4u64 { if p.jobs[i] != 0u64 { let _ = marrow.Core.job_cancel(p.jobs[i]) } }
     if p.stream != 0u32 { marrow.Audio.stream_close(p.stream) }
     if p.tex != 0u32 { let _ = marrow.Gpu.tex_destroy(p.tex) }
     if p.quad != 0u32 { let _ = marrow.Gpu.mesh_unregister(p.quad) }
@@ -40,27 +44,74 @@ priv fn header(b: [u8],index: u32,total: u32) -> Option<u32> {
     if count <= index || count > 72000u32 || (total != 0u32 && count != total) { return .None }
     .Some(count)
 }
-priv fn enqueue(mut p: Player) -> bool needs { marrow.Files, marrow.Audio } {
-    let index = p.next
+priv const JPEG_JOB: u32 = 0x424d4a31u32
+
+// The worker has no access to game state, files, audio or GPU handles.
+pub fn on_job(kind: u32,input: [u8]) -> Vec<u8> {
+    if kind != JPEG_JOB || input.len() > 230400u64 { return Vec.new<u8>() }
+    let rgba = Vec.filled<u8>(230400u64,0u8)
+    let pixels = rgba.view_of_mut()
+    if !decode_jpeg(input,mut pixels) { return Vec.new<u8>() }
+    move rgba
+}
+priv fn prefetch(mut p: Player) -> bool needs { marrow.Core, marrow.Files } {
+    let index = p.submitted
+    let slot = (index%RING).to_u64()
+    if p.jobs[slot] != 0u64 { return false }
     let id = p.id
-    let path = "clips/${id}/${index}.bmf"
     let base = frame_start(index)
     let all = p.frames.view_of_mut()
     if id == DEMO {
         if !demo_frame(mut all[base..base+FRAME_BYTES],index) { return false }
-    } else if marrow.Files.read(path,mut all[base..base+FRAME_BYTES]) != FRAME_BYTES.to_i64() { return false }
-    let buf = all[base..base+FRAME_BYTES]
-    let .Some(count) = header(buf,index,p.total) else { return false }
+    } else {
+        let path = "clips/${id}/${index}.bmf"
+        let len = marrow.Files.read(path,mut all[base..base+FRAME_BYTES])
+        if len < 4812i64 || len > FRAME_BYTES.to_i64() { return false }
+        if std.bytes.eq(all[base..base+4u64],"BMF2") {
+            let job = marrow.Core.job_submit(JPEG_JOB,32u8,marrow.JOB_FLAG_CANCEL_ON_WORLD,all[base+4812u64..base+len.to_u64()])
+            if job == 0u64 { return false }
+            p.jobs[slot] = job
+            for i in 0u64..4800u64 { all[base+230412u64+i] = all[base+12u64+i] }
+            all[base+3u64] = 49u8
+        } else if len != FRAME_BYTES.to_i64() { return false }
+    }
+    let .Some(count) = header(all[base..base+FRAME_BYTES],index,p.total) else { return false }
+    p.total = count
+    p.submitted += 1u32
+    true
+}
+priv fn collect_frames(mut p: Player) -> bool needs { marrow.Core } {
+    let done = [marrow.job_done_empty();16]
+    let n = marrow.Core.job_poll(mut done)
+    for i in 0u64..n.to_u64() {
+        let event = done[i]
+        let matched = false
+        for k in 0u64..4u64 {
+            if event.id == 0u64 || p.jobs[k] != event.id { continue }
+            matched = true
+            if event.kind != JPEG_JOB || event.status != marrow.JOB_STATUS_OK || event.out_len != 230400u32 { return false }
+            let base = k*FRAME_BYTES+12u64
+            let all = p.frames.view_of_mut()
+            if marrow.Core.job_take(event.id,mut all[base..base+230400u64]) != 230400i64 { return false }
+            p.jobs[k] = 0u64
+            break
+        }
+        if !matched && event.id != 0u64 && event.out_len > 0u32 { let _ = marrow.Core.job_cancel(event.id) }
+    }
+    true
+}
+priv fn enqueue(mut p: Player) -> bool needs { marrow.Audio } {
+    let base = frame_start(p.next)
+    let buf = p.frames.view_of()[base..base+FRAME_BYTES]
     let pcm = [0i16;2400]
     for i in 0u64..2400u64 {
         pcm[i] = marrow.pcm_u16_to_i16(wire.get_u16_le(buf,230412u64+2u64*i))
     }
     if marrow.Audio.stream_write(p.stream,pcm) != SAMPLES { return false }
-    p.total = count
     p.next += 1u32
     true
 }
-priv fn start(mut p: Player,id: str,epoch: u64) -> bool needs { marrow.Gpu, marrow.Audio, marrow.Files } {
+priv fn start(mut p: Player,id: str,epoch: u64) -> bool needs { marrow.Core, marrow.Gpu, marrow.Audio, marrow.Files } {
     if id != DEMO && !valid_id(id) { return false }
     stop(mut p)
     p.id = id.clone()
@@ -69,7 +120,7 @@ priv fn start(mut p: Player,id: str,epoch: u64) -> bool needs { marrow.Gpu, marr
     p.stream = marrow.Audio.stream_open()
     if p.stream == 0u32 { return false }
     if !marrow.Audio.stream_place(p.stream,marrow.Vec3d { x:0.0f64,y:0.0f64,z:0.0f64 },1.0f32,true) { return false }
-    if !enqueue(mut p) { return false }
+    if !prefetch(mut p) { return false }
     p.quad = quad_mesh()
     p.quad != 0u32
 }
@@ -78,11 +129,20 @@ priv fn visible_frame(next: u32,queued: u32) -> u32 {
     if pending >= next { return 0u32 }
     next-pending
 }
-priv fn pump(mut p: Player) -> bool needs { marrow.Audio, marrow.Files } {
+priv fn pump(mut p: Player) -> bool needs { marrow.Core, marrow.Audio, marrow.Files } {
+    if !collect_frames(mut p) { return false }
     let current = visible_frame(p.next,marrow.Audio.stream_queued(p.stream))
-    while p.next < current+RING && p.next < p.total {
+    while p.submitted < current+RING && p.submitted < p.total {
+        if !prefetch(mut p) { return false }
+    }
+    let before = p.next
+    while p.next < p.submitted && p.jobs[(p.next%RING).to_u64()] == 0u64 {
         if !enqueue(mut p) { return false }
     }
+    if p.next == before && p.next < p.submitted {
+        p.waiting += 1u32
+        if p.waiting > 100u32 { return false }
+    } else { p.waiting = 0u32 }
     true
 }
 pub fn on_client_tick() needs { marrow.Core, marrow.WorldRead, marrow.Net, marrow.Ui, marrow.Input, marrow.Audio, marrow.Files, marrow.Gpu } {
@@ -113,7 +173,7 @@ pub fn on_client_tick() needs { marrow.Core, marrow.WorldRead, marrow.Net, marro
         stop(mut lease.value)
     } else if !pump(mut lease.value) {
         stop(mut lease.value)
-        let _ = marrow.Ui.add_client_message("BloodMedia: missing or invalid frame.",marrow.MSG_KIND_SYSTEM)
+        let _ = marrow.Ui.add_client_message("BloodMedia: frame unavailable, invalid or timed out.",marrow.MSG_KIND_SYSTEM)
     }
 }
 priv fn fit(w: f32,h: f32) -> marrow.Rect {

@@ -1,9 +1,10 @@
 Mod {
     id: "bloodmedia"
     name: "BloodMedia"
-    version: "0.0.2"
+    version: "0.0.3"
     sdk: "^0.3.22"
     side: .Both
+    has_jobs: true
     mc: ["26.4.1"]
     namespaces: ["bloodmedia"]
     caps: [.WorldRead, .WorldWrite, .Save, .Net, .Audio, .Render, .Files, .Input, .Hud]

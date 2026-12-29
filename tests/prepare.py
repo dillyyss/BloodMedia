@@ -21,8 +21,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(list(clip.glob("*.bmf"))) == 20
         frames = [(clip / f"{i}.bmf").read_bytes() for i in range(20)]
         for i, frame in enumerate(frames):
-            assert len(frame) == 235212
-            assert struct.unpack_from("<4sII", frame) == (b"BMF1", i, 20)
-            assert any(frame[230412:]) == sound
-        assert frames[0][12:230412] != frames[-1][12:230412]
+            assert 4812 < len(frame) <= 235212
+            assert frame[4812:4814] == b"\xff\xd8" and frame[-2:] == b"\xff\xd9"
+            assert struct.unpack_from("<4sII", frame) == (b"BMF2", i, 20)
+            assert any(frame[12:4812]) == sound
+        size = sum(map(len, frames))
+        print(f"{size:,} bytes, {1-size/(235212*20):.1%} smaller than raw")
+        assert frames[0][4812:] != frames[-1][4812:]
 print("Audio and silent MP4 conversion tests passed")

@@ -1,6 +1,6 @@
 # BloodMedia
 
-BloodMedia is an original Minecraft 26.4.1 mod for Marrow. Version 0.0.2 adds a fullscreen client prototype. The placeable display still saves assignments only.
+BloodMedia is an original Minecraft 26.4.1 mod for Marrow. Version 0.0.3 adds a pure-Blood Motion JPEG decoder to the fullscreen client prototype. The placeable display still saves assignments only.
 
 **Live YouTube streaming is unavailable.** A YouTube link selects a prepared clip by its ID. The mod never contacts YouTube or executes a helper process. It uses no WaterMedia or WaterFrames code or assets.
 
@@ -22,9 +22,13 @@ Use Python 3 and FFmpeg on the preparation machine. Supply a trusted local file 
 python tools/prepare.py "my-video.mp4" M7lc1UVf-VE "C:/path/to/.minecraft/config/bloodmedia/clips"
 ```
 
-Choose the matching 11-character ID. Existing output directories are never overwritten. This prototype trades disk space for straightforward decoding. Allow about 4.7 MB per second of output plus temporary conversion space. The converter accepts up to 60 seconds. No runtime FFmpeg installation is needed.
+Choose the matching 11-character ID. Existing output directories are never overwritten. Output size depends on the video. The one-second 320 x 180 FFmpeg test pattern produced 329,721 bytes including PCM, down from 4,704,240 bytes in the previous format. Allow space for temporary files during conversion. The converter accepts up to 60 seconds. No runtime FFmpeg installation is needed.
 
-Each numbered BMF1 file contains a 12-byte header (magic, little-endian frame index and count), 320 x 180 RGBA pixels and 2,400 little-endian signed mono samples at 48 kHz. A four-frame buffer feeds the audio stream. The fullscreen HUD uses outstanding audio samples to select the visible frame at 20 fps. High disk latency, HUD suppression and audio-device failure still require live checks.
+### Playback format
+
+The exporter writes one numbered BMF2 file per 50 ms. Each file contains a 12-byte header (ASCII BMF2, little-endian unsigned 32-bit frame index and frame count), 2,400 signed little-endian 16-bit mono samples at 48 kHz, then a 320 x 180 baseline 4:4:4 JPEG. The decoder accepts one interleaved YCbCr scan with matching 1x1 or 1x2 component sampling. Progressive, subsampled and restart-marker streams are unsupported. The old raw BMF1 files still play.
+
+Only compressed frames go through Marrow background jobs. A four-slot buffer orders worker results before submitting audio. The HUD advances at 20 fps using the remaining queued audio samples. The client cancels outstanding jobs on stop and abandons a stalled queue after 100 client ticks. File reads still run on client ticks. Disk latency, actual decoding throughput, HUD suppression and audio-device failure need live testing.
 
 ## Try the display
 
@@ -36,7 +40,7 @@ The server checks the selected block by raycast, interaction range, dimension, l
 
 ## Build
 
-Use Marrow 0.3.22 and Blood 0.0.25 on PATH, with MARROW_SDK pointing to the extracted SDK. Run `./Build.ps1` from PowerShell for tests, strict wiring, release compilation and inspection of `build/BloodMedia.clot`. The 0.0.2 build passed ten Blood tests including simulated frame updates, audio, automatic completion and Escape cleanup. Run `python tests/prepare.py` with FFmpeg on PATH to test silent and audio MP4 conversion. Simulator tests do not establish in-world compatibility.
+Use Marrow 0.3.22 and Blood 0.0.25 on PATH, with MARROW_SDK pointing to the extracted SDK. Run `./Build.ps1` from PowerShell for tests, strict wiring, release compilation and inspection of `build/BloodMedia.clot`. The 0.0.3 build passed eleven Blood tests including simulated frame updates, audio, automatic completion and Escape cleanup. Run `python tests/prepare.py` with FFmpeg on PATH to test silent and audio MP4 conversion. With Pillow also installed, run `python tests/jpeg_reference.py` to generate an independent RGB comparison in a disposable checkout copy. The test checks every color channel against Pillow with a maximum absolute error of four and a mean absolute error below 0.1 on a 0–255 scale. Simulator tests do not establish in-world compatibility.
 
 ## Standalone player experiment
 
