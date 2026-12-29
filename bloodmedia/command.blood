@@ -1,0 +1,55 @@
+namespace bloodmedia
+
+priv fn play_channel() -> u64 { content.id_hash("bloodmedia","play_v1") }
+
+priv fn command_video(line: str) -> Option<str> {
+    let b: [u8] = line
+    let i = if line.starts_with("/") { 1u64 } else { 0u64 }
+    if b.len() <= i+10u64 || !std.bytes.eq(b[i..i+10u64],"playvideo ") { return .None }
+    i += 10u64
+    while i < b.len() && b[i] == 32u8 { i += 1u64 }
+    if i >= b.len() { return .None }
+    let q = if b[i] == 34u8 || b[i] == 39u8 { b[i] } else { 32u8 }
+    if q != 32u8 { i += 1u64 }
+    let a = i
+    while i < b.len() && b[i] != q { i += 1u64 }
+    if i == b.len() || i-a > 1024u64 { return .None }
+    let raw = std.text.from_utf8_slice(b[a..i]) catch { _ => return .None }
+    if q != 32u8 { i += 1u64 }
+    if i >= b.len() || b[i] != 32u8 { return .None }
+    while i < b.len() && b[i] == 32u8 { i += 1u64 }
+    if i == b.len() { return .None }
+    if raw == "demo" { return .Some(DEMO) }
+    youtube_id(raw)
+}
+priv fn play_command(sender: u32,level: u8,line: str) -> bool needs { marrow.WorldRead, marrow.Net, marrow.WorldWrite } {
+    if level < 2u8 || level > 4u8 { return false }
+    let .Some(id) = command_video(line) else { notify(sender,"Usage: /playvideo \"YouTube URL or ID\" <player>"); return false }
+    let ids = [marrow.player_entity(0u32);1]
+    if marrow.WorldRead.command_arg_entities("target",mut ids) != 1i64 { notify(sender,"Select exactly one online player."); return false }
+    let .Some(player) = marrow.entity_network_id(ids[0]) else { return false }
+    if player == 0u32 || marrow.WorldRead.player_uuid(player).is_none() { return false }
+    let payload: [u8] = id
+    if !marrow.Net.send_player(player,play_channel(),payload) { notify(sender,"Unable to send the playback request."); return false }
+    if id == DEMO { notify(sender,"Sent five-second BloodMedia demo."); return true }
+    notify(sender,"Sent playback request for ${id}. Requires a prepared clip on the target client.")
+    true
+}
+test "quoted URLs, video IDs and mandatory targets" {
+    let .Some(a) = command_video("/playvideo \"https://www.youtube.com/watch?v=M7lc1UVf-VE&t=4\" @p") else { assert false; return }
+    let .Some(b) = command_video("playvideo M7lc1UVf-VE Alex") else { assert false; return }
+    assert a == b && b == "M7lc1UVf-VE"
+    assert command_video("playvideo M7lc1UVf-VE").is_none()
+    assert command_video("playvideo \"M7lc1UVf-VE\"@s").is_none()
+    assert command_video("playvideo \"https://bad.test/12345678901\" @a").is_none()
+}
+test "only an operator can send a single-target request" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let _ = marrow.sim_add_player(sim,1u32,0i32,marrow.Vec3d { x:0.0f64,y:60.0f64,z:0.0f64 })
+    marrow.sim_set_command_arg_entities(sim,"target",[marrow.player_entity(1u32)])
+    provide { marrow.SimHost(sim) } {
+        assert !play_command(1u32,1u8,"playvideo M7lc1UVf-VE @s")
+        assert play_command(0u32,2u8,"playvideo M7lc1UVf-VE @p")
+    }
+}

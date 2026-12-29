@@ -1,0 +1,150 @@
+namespace bloodmedia
+
+// BMF1: frame index, total frames, tightly packed 320x180 RGBA and 50 ms mono PCM.
+priv const FRAME_BYTES: u64 = 235212u64
+priv const SAMPLES: u32 = 2400u32
+priv const RING: u32 = 4u32
+
+priv struct Player {
+    id: str
+    epoch: u64
+    stream: u32
+    quad: u32
+    tex: u32
+    uploaded: u32
+    next: u32
+    total: u32
+    frames: Vec<u8>
+}
+priv fn idle() -> Player {
+    Player { id:"",epoch:0u64,stream:0u32,quad:0u32,tex:0u32,uploaded:0u32,next:0u32,total:0u32,frames:Vec.new<u8>() }
+}
+priv fn stop(mut p: Player) needs { marrow.Audio, marrow.Gpu } {
+    if p.stream != 0u32 { marrow.Audio.stream_close(p.stream) }
+    if p.tex != 0u32 { let _ = marrow.Gpu.tex_destroy(p.tex) }
+    if p.quad != 0u32 { let _ = marrow.Gpu.mesh_unregister(p.quad) }
+    p = idle()
+}
+priv fn quad_mesh() -> u32 needs { marrow.Gpu } {
+    let b = mesh.Vertex32Builder.new()
+    let _ = mesh.Vertex32Builder.emit_quad(mut b,
+        [-1.0f32,1.0f32,0.0f32],[-1.0f32,-1.0f32,0.0f32],
+        [1.0f32,-1.0f32,0.0f32],[1.0f32,1.0f32,0.0f32],
+        [0.0f32,0.0f32,1.0f32],mesh.SpriteUv.full(),0u8,0u8)
+    marrow.Gpu.mesh_upload_v32(content.id_hash("bloodmedia","fullscreen"),b.verts.view_of(),b.indices.view_of(),marrow.MESH_FLAG_UNSHADED.to_u32())
+}
+priv fn frame_start(index: u32) -> u64 { (index%RING).to_u64()*FRAME_BYTES }
+priv fn header(b: [u8],index: u32,total: u32) -> Option<u32> {
+    if b.len() != FRAME_BYTES || !std.bytes.eq(b[0u64..4u64],"BMF1") || wire.get_u32_le(b,4u64) != index { return .None }
+    let count = wire.get_u32_le(b,8u64)
+    if count <= index || count > 72000u32 || (total != 0u32 && count != total) { return .None }
+    .Some(count)
+}
+priv fn enqueue(mut p: Player) -> bool needs { marrow.Files, marrow.Audio } {
+    let index = p.next
+    let id = p.id
+    let path = "clips/${id}/${index}.bmf"
+    let base = frame_start(index)
+    let all = p.frames.view_of_mut()
+    if id == DEMO {
+        if !demo_frame(mut all[base..base+FRAME_BYTES],index) { return false }
+    } else if marrow.Files.read(path,mut all[base..base+FRAME_BYTES]) != FRAME_BYTES.to_i64() { return false }
+    let buf = all[base..base+FRAME_BYTES]
+    let .Some(count) = header(buf,index,p.total) else { return false }
+    let pcm = [0i16;2400]
+    for i in 0u64..2400u64 {
+        pcm[i] = marrow.pcm_u16_to_i16(wire.get_u16_le(buf,230412u64+2u64*i))
+    }
+    if marrow.Audio.stream_write(p.stream,pcm) != SAMPLES { return false }
+    p.total = count
+    p.next += 1u32
+    true
+}
+priv fn start(mut p: Player,id: str,epoch: u64) -> bool needs { marrow.Gpu, marrow.Audio, marrow.Files } {
+    if id != DEMO && !valid_id(id) { return false }
+    stop(mut p)
+    p.id = id.clone()
+    p.epoch = epoch
+    p.frames = Vec.filled<u8>(FRAME_BYTES*RING.to_u64(),0u8)
+    p.stream = marrow.Audio.stream_open()
+    if p.stream == 0u32 { return false }
+    if !marrow.Audio.stream_place(p.stream,marrow.Vec3d { x:0.0f64,y:0.0f64,z:0.0f64 },1.0f32,true) { return false }
+    if !enqueue(mut p) { return false }
+    p.quad = quad_mesh()
+    p.quad != 0u32
+}
+priv fn visible_frame(next: u32,queued: u32) -> u32 {
+    let pending = (queued+SAMPLES-1u32)/SAMPLES
+    if pending >= next { return 0u32 }
+    next-pending
+}
+priv fn pump(mut p: Player) -> bool needs { marrow.Audio, marrow.Files } {
+    let current = visible_frame(p.next,marrow.Audio.stream_queued(p.stream))
+    while p.next < current+RING && p.next < p.total {
+        if !enqueue(mut p) { return false }
+    }
+    true
+}
+pub fn on_client_tick() needs { marrow.Core, marrow.WorldRead, marrow.Net, marrow.Ui, marrow.Input, marrow.Audio, marrow.Files, marrow.Gpu } {
+    let .Some(lease) = marrow.state_claim_client<Player>(|| idle()) else { return }
+    defer marrow.state_release<Player>(move lease)
+    let packet = [0u8;11]
+    let epoch = marrow.WorldRead.world_identity().world_epoch
+    let cancel = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    if cancel || lease.value.epoch != epoch {
+        if lease.value.stream != 0u32 { stop(mut lease.value) }
+    }
+    let pending = false
+    for i in 0u32..16u32 {
+        let .Some((_,n)) = marrow.Net.recv(play_channel(),mut packet) else { break }
+        pending = n == 11u32 && (valid_id(packet) || std.bytes.eq(packet,DEMO))
+    }
+    if cancel { return }
+    if pending {
+        let id = std.text.from_utf8_slice(packet) catch { _ => return }
+        if !start(mut lease.value,id,epoch) {
+            stop(mut lease.value)
+            let _ = marrow.Ui.add_client_message("BloodMedia: cannot start ${id}. Check the prepared clip and audio device.",marrow.MSG_KIND_SYSTEM)
+            return
+        }
+    }
+    if lease.value.stream == 0u32 { return }
+    if lease.value.next == lease.value.total && marrow.Audio.stream_queued(lease.value.stream) == 0u32 {
+        stop(mut lease.value)
+    } else if !pump(mut lease.value) {
+        stop(mut lease.value)
+        let _ = marrow.Ui.add_client_message("BloodMedia: missing or invalid frame.",marrow.MSG_KIND_SYSTEM)
+    }
+}
+priv fn fit(w: f32,h: f32) -> marrow.Rect {
+    let width = std.f32.min(w,h*16.0f32/9.0f32)
+    let height = std.f32.min(h,w*9.0f32/16.0f32)
+    marrow.Rect { x:(w-width)*0.5f32,y:(h-height)*0.5f32,w:width,h:height }
+}
+priv fn draw(mut p: Player) -> bool needs { marrow.Audio, marrow.Gpu, marrow.Ui } {
+    let frame = visible_frame(p.next,marrow.Audio.stream_queued(p.stream))
+    if frame >= p.next { return true }
+    if p.uploaded != frame+1u32 {
+        let base = frame_start(frame)+12u64
+        let bytes = p.frames.view_of()[base..base+230400u64]
+        if p.tex == 0u32 {
+            p.tex = marrow.Gpu.texture_upload_rgba8(320u32,180u32,bytes,0u32)
+            if p.tex == 0u32 { return false }
+        } else if !marrow.Gpu.texture_write_rgba8(p.tex,0u32,0u32,320u32,180u32,bytes) { return false }
+        p.uploaded = frame+1u32
+    }
+    let (w,h) = marrow.Ui.viewport()
+    if w < 1.0f32 || h < 1.0f32 { return true }
+    let matrix = [1.0f32,0.0f32,0.0f32,0.0f32,0.0f32,1.0f32,0.0f32,0.0f32,0.0f32,0.0f32,1.0f32,0.0f32,0.0f32,0.0f32,0.0f32,1.0f32]
+    let dst = fit(w,h)
+    if dst.x > 0.0f32 || dst.y > 0.0f32 {
+        let _ = marrow.Ui.draw_mesh(marrow.Rect { x:0.0f32,y:0.0f32,w:w,h:h },p.quad,0u32,matrix,0x000000FFu32)
+    }
+    marrow.Ui.draw_mesh(dst,p.quad,p.tex,matrix,0xFFFFFFFFu32)
+}
+pub fn on_hud_2d() needs { marrow.Core, marrow.Gpu, marrow.Audio, marrow.Ui } {
+    let .Some(lease) = marrow.state_claim_client<Player>(|| idle()) else { return }
+    defer marrow.state_release<Player>(move lease)
+    if lease.value.stream != 0u32 && !draw(mut lease.value) { stop(mut lease.value) }
+}
+pub fn on_shutdown() needs { marrow.Core } { marrow.state_drop_client<Player>() }

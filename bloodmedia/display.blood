@@ -78,9 +78,14 @@ priv fn assign(player: u32,s: Screen,id: str) -> bool needs { marrow.WorldRead, 
 priv fn notify(player: u32,text: str) needs { marrow.WorldWrite } {
     let _ = marrow.WorldWrite.send_player_message(player,marrow.MSG_KIND_SYSTEM,text)
 }
-pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+pub fn on_command_exec() -> bool needs { marrow.Net, marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let ev = marrow.current_command_event()
     let line = ev.text.trim()
+    if line.starts_with("playvideo ") || line.starts_with("/playvideo ") {
+        marrow.Core.cancel_event()
+        let _ = play_command(ev.sender_id,ev.perm_level,line)
+        return true
+    }
     let b: [u8] = line
     let start = if line.starts_with("/") { 1u64 } else { 0u64 }
     let prefix: [u8] = "bloodmedia youtube "

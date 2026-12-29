@@ -1,0 +1,78 @@
+namespace bloodmedia
+
+test "16 by 9 fullscreen fit and sample clock" {
+    let wide = fit(2560.0f32,1080.0f32)
+    assert wide.x == 320.0f32 && wide.w == 1920.0f32
+    let tall = fit(1280.0f32,1024.0f32)
+    assert tall.y == 152.0f32 && tall.h == 720.0f32
+    assert visible_frame(4u32,9600u32) == 0u32
+    assert visible_frame(4u32,7201u32) == 0u32
+    assert visible_frame(4u32,7200u32) == 1u32
+    assert visible_frame(4u32,0u32) == 4u32
+    assert frame_start(4u32) == 0u64
+}
+test "reject missing, truncated, reordered and mismatched frame files" {
+    let bytes = Vec.filled<u8>(FRAME_BYTES,0u8)
+    let buf = bytes.view_of_mut()
+    assert header(buf,0u32,0u32).is_none()
+    wire.put_u32_le(mut buf,0u64,0x31464d42u32)
+    wire.put_u32_le(mut buf,8u64,2u32)
+    assert header(buf,0u32,0u32).is_some()
+    assert header(buf[0u64..22u64],0u32,0u32).is_none()
+    assert header(buf,1u32,2u32).is_none()
+    assert header(buf,0u32,3u32).is_none()
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        let p = idle()
+        assert !start(mut p,"M7lc1UVf-VE",0u64)
+        stop(mut p)
+        assert p.stream == 0u32 && p.quad == 0u32
+    }
+}
+test "packet starts playback, plays PCM, reuses texture and stops on Escape" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let bytes = Vec.filled<u8>(FRAME_BYTES,0u8)
+    for i in 0u32..5u32 {
+        let buf = bytes.view_of_mut()
+        wire.put_u32_le(mut buf,0u64,0x31464d42u32)
+        wire.put_u32_le(mut buf,4u64,i)
+        wire.put_u32_le(mut buf,8u64,5u32)
+        buf[12] = i.to_u8()
+        wire.put_u16_le(mut buf,230412u64,65535u16)
+        assert marrow.sim_put_file(sim,"clips/BMtest00001/${i}.bmf",buf,1u64)
+    }
+    marrow.sim_push_packet(sim,play_channel(),0u32,"BMtest00001")
+    let stream = 0u32
+    let tex = 0u32
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+        let .Some(lease) = marrow.state_claim_client<Player>(|| idle()) else { assert false; return }
+        defer marrow.state_release<Player>(move lease)
+        stream = lease.value.stream
+        tex = lease.value.tex
+        assert stream != 0u32
+        assert tex != 0u32
+        assert lease.value.uploaded == 1u32 && lease.value.next == 4u32
+        assert marrow.Audio.stream_queued(stream) == 9600u32
+    }
+    assert marrow.sim_audio_stream_pcm(sim,stream).view_of()[0] == -1i16
+    assert marrow.sim_audio_drain_stream(sim,stream,2400u32) == 2400u32
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+        let .Some(lease) = marrow.state_claim_client<Player>(|| idle()) else { assert false; return }
+        defer marrow.state_release<Player>(move lease)
+        assert lease.value.tex == tex && lease.value.uploaded == 2u32
+        assert lease.value.next == 5u32
+    }
+    marrow.sim_set_key(sim,marrow.KEY_ESCAPE,true)
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        assert marrow.Audio.stream_queued(stream) == 0u32
+        on_shutdown()
+    }
+    assert marrow.sim_live_custom_tex_count(sim) == 0u32
+}

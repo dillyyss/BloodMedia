@@ -1,0 +1,57 @@
+namespace bloodmedia
+
+// This reserved packet cannot be produced by a YouTube ID or used as a file path.
+priv const DEMO: str = "!bloodmedia"
+priv fn demo_frame(mut out: [u8],index: u32) -> bool {
+    if out.len() != FRAME_BYTES || index >= 100u32 { return false }
+    wire.put_u32_le(mut out,0u64,0x31464d42u32)
+    wire.put_u32_le(mut out,4u64,index)
+    wire.put_u32_le(mut out,8u64,100u32)
+    let bars = [0xFFFFFFFFu32,0xFF66EAFDu32,0xFFEED946u32,0xFF76C745u32,0xFFCB54DDu32,0xFF413AF5u32,0xFFD9522Bu32,0xFF262021u32]
+    let cursor = index.to_u64()*317u64/99u64
+    for y in 0u64..180u64 {
+        for x in 0u64..320u64 {
+            let color = bars[x/40u64]
+            if y < 16u64 || y >= 146u64 { color = 0xFF211811u32 }
+            if y >= 151u64 && y < 164u64 && x <= cursor { color = 0xFFE8DC62u32 }
+            if x >= cursor && x <= cursor+2u64 { color = 0xFFFFFFFFu32 }
+            wire.put_u32_le(mut out,12u64+4u64*(320u64*y+x),color)
+        }
+    }
+    // Five short low-gain 500 Hz pulses. Ramp ends to avoid clicks.
+    for i in 0u64..2400u64 {
+        let sample = 0i32
+        if index%20u32 == 0u32 {
+            let level = 1800.0f64
+            if i < 240u64 { level = i.to_f64()*7.5f64 }
+            if i >= 2160u64 { level = (2399u64-i).to_f64()*7.5f64 }
+            sample = (level*std.f64.sin(i.to_f64()*0.06544984694978735f64)).to_i32()
+        }
+        wire.put_u16_le(mut out,230412u64+2u64*i,((sample+65536i32).to_u32() & 65535u32).to_u16())
+    }
+    true
+}
+
+test "built-in demo requires no clip files and releases all resources at end" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let .Some(tag) = command_video("/playvideo demo @s") else { assert false; return }
+    assert tag == DEMO && !valid_id(tag)
+    marrow.sim_push_packet(sim,play_channel(),0u32,tag)
+    let stream = 0u32
+    provide { marrow.SimHost(sim) } {
+        on_client_tick()
+        on_hud_2d()
+        let .Some(lease) = marrow.state_claim_client<Player>(|| idle()) else { assert false; return }
+        defer marrow.state_release<Player>(move lease)
+        assert lease.value.total == 100u32 && lease.value.tex != 0u32
+        stream = lease.value.stream
+    }
+    assert marrow.sim_audio_stream_pcm(sim,stream).view_of()[120] > 0i16
+    for i in 0u32..25u32 {
+        assert marrow.sim_audio_drain_stream(sim,stream,9600u32) == 9600u32
+        provide { marrow.SimHost(sim) } { on_client_tick(); on_hud_2d() }
+    }
+    assert marrow.sim_live_custom_tex_count(sim) == 0u32
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
